@@ -18,6 +18,7 @@ public sealed class Catalogue
 {
     public List<UnlockItem> Items;
     public List<string> WeaponOrder;
+    public string Version,GameBuild,GameVersion,CheckedDate;
     public static Catalogue Load() {
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Catalogue"))
         using(var reader=new StreamReader(stream,Encoding.UTF8)) {
@@ -135,6 +136,7 @@ public sealed class UnlockDocument
     public readonly List<TagList> Sections=new List<TagList>();
     TagList music;
     List<TagList> aircraftRecords,unlockRecords;
+    Dictionary<uint,TagList> ruleIndex;
     public UnlockDocument(Campaign campaign,Catalogue data) {
         source=campaign;catalogue=data;
         var packed=new byte[campaign.PackedLength];Buffer.BlockCopy(campaign.Bytes,campaign.PackedOffset,packed,0,packed.Length);
@@ -151,6 +153,16 @@ public sealed class UnlockDocument
     }
     public List<TagList> AircraftRecords { get { return aircraftRecords ?? (aircraftRecords=Root("AircraftTypeRecords").Structs()); } }
     public List<TagList> UnlockRecords { get { return unlockRecords ?? (unlockRecords=Root("UnlockData").Structs()); } }
+    Dictionary<uint,TagList> RuleIndex {
+        get {
+            if(ruleIndex==null) {
+                ruleIndex=new Dictionary<uint,TagList>();
+                foreach(var record in UnlockRecords) {uint id=record.Get("ID").Number();Binary.Require(!ruleIndex.ContainsKey(id),"Duplicate unlock tracking rule.");ruleIndex.Add(id,record);}
+            }
+            return ruleIndex;
+        }
+    }
+    public bool CanGrant(UnlockItem item) { return item.Rules.All(id=>RuleIndex.ContainsKey(id)); }
     public List<KeyValuePair<uint,byte>> Aircraft() {
         var tag=Root("OwnedAircrafts");Binary.Require(tag.Type.Name=="MapProperty" && tag.Type.Inner.Count==2 && tag.Type.Inner[0].Name=="UInt32Property" && tag.Type.Inner[1].Name=="ByteProperty","Unsupported aircraft map.");
         var r=new SaveReader(tag.Data);Binary.Require(r.Int()==0,"Unsupported removed aircraft entries.");int count=r.Int();Binary.Require(count>=0 && count<100000,"Invalid aircraft count.");
@@ -197,12 +209,15 @@ public sealed class UnlockDocument
     void Ack(UnlockItem item) { Ack(item,true); }
     void Ack(UnlockItem item,bool activated) {
         foreach(uint id in item.Rules) {
-            var matches=UnlockRecords.Where(x=>x.Get("ID").Number()==id).ToList();Binary.Require(matches.Count==1,"Missing unlock tracking rule "+id+". Save version may differ.");
-            var flag=matches[0].Get("bIsActivated");Binary.Require(flag.Type.Name=="BoolProperty" && flag.Data.Length==0,"Unsupported unlock flag.");
+            TagList record;
+            if(!RuleIndex.TryGetValue(id,out record) && !activated)continue;
+            Binary.Require(record!=null,"Missing unlock tracking rule "+id+". Load and save a backed-up copy in the updated game before unlocking this item.");
+            var flag=record.Get("bIsActivated");Binary.Require(flag.Type.Name=="BoolProperty" && flag.Data.Length==0,"Unsupported unlock flag.");
             if(activated)flag.Suffix[0]|=16;else flag.Suffix[0]&=239;
         }
     }
     public void Grant(UnlockItem item) {
+        Binary.Require(CanGrant(item),"This item requires tracking records from the updated game. Load and save a backed-up copy in the updated game first.");
         if(item.Category=="aircraft")AddAircraft(item);
         else if(item.Category=="weapons") {
             var plane=catalogue.Items.Single(x=>x.Category=="aircraft" && x.PlaneId==item.PlaneId);AddAircraft(plane);
@@ -293,7 +308,7 @@ public sealed class UnlockDocument
         Binary.Require(removedPlanes.Count==0 || remaining.Count>0,"Keep at least one aircraft unlocked before saving.");
         if(remove.Any(x=>x.Category=="hangars")) {
             var hangars=new HashSet<string>(Root("UnlockedHangarIDs").Values().Select(x=>x.Key));hangars.UnionWith(add.Where(x=>x.Category=="hangars").Select(x=>x.Id));hangars.ExceptWith(remove.Where(x=>x.Category=="hangars").Select(x=>x.Id));
-            Binary.Require(hangars.Count>0,"Keep at least one hangar unlocked before saving.");
+            Binary.Require(hangars.Any(x=>x!="ELiveHangarID::None" && x!="ELiveHangarID::Hangar_00"),"Keep at least one usable hangar unlocked before saving (Hangar 00 and None do not count).");
         }
         foreach(var item in add)Grant(item);
         foreach(var item in remove)RevokeOwnership(item);

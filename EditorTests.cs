@@ -16,12 +16,16 @@ public static class EditorTests
         Check(Binary.Equal(baseline.Export(source.Money),original),"No-op export changed bytes.");
         foreach(var item in catalogue.Items)baseline.Owned(item);
         Check(Binary.Equal(baseline.Export(source.Money),original),"Ownership inspection changed bytes.");
+        foreach(var item in catalogue.Items.Where(x=>!baseline.CanGrant(x))) {
+            var blocked=new UnlockDocument(source,catalogue);bool trackingRejected=false;try {blocked.Grant(item);}catch(InvalidDataException) {trackingRejected=true;}
+            Check(trackingRejected && Binary.Equal(blocked.Export(source.Money),original),"Missing update tracking was not rejected without mutation.");
+        }
         foreach(ulong value in new ulong[]{0,1,999999999,ulong.MaxValue,source.Money}) {
             var edited=new UnlockDocument(source,catalogue).Export(value);Check(Campaign.Parse(edited).Money==value,"Money mismatch.");
             for(int i=0;i<edited.Length;i++)Check(edited[i]==original[i] || (i>=source.MoneyOffset && i<source.MoneyOffset+8) || (i>=source.ChecksumOffset && i<source.ChecksumOffset+4),"Money edit changed another byte.");
         }
         // Each category also succeeds on its own, independently of bulk grants.
-        foreach(var group in catalogue.Items.GroupBy(x=>x.Category)) {
+        foreach(var group in catalogue.Items.Where(baseline.CanGrant).GroupBy(x=>x.Category)) {
             var item=group.FirstOrDefault(x=>!baseline.Owned(x)) ?? group.First();var document=new UnlockDocument(source,catalogue);document.Grant(item);
             var result=new UnlockDocument(Campaign.Parse(document.Export(source.Money)),catalogue);Check(result.Owned(item),"Single-item failure: "+item.Key);
         }
@@ -31,18 +35,22 @@ public static class EditorTests
         var opaque=new SaveTag {Name="FutureProperty",Type=new SaveType {Name="FuturePropertyType"},Prefix=Binary.Join(SaveReader.FString("FutureProperty"),SaveReader.FString("FuturePropertyType"),new byte[4]),Suffix=new byte[1],Data=new byte[]{7,1,9,4,0,33,85}};
         seed.Sections[0].Tags.Add(opaque);seed.Field("UnlockedSkinIdList").Add("4294967294",null);
         var seeded=Campaign.Parse(seed.Export(source.Money));var before=new UnlockDocument(seeded,catalogue);var all=new UnlockDocument(seeded,catalogue);
-        foreach(var item in catalogue.Items)all.Grant(item);
+        foreach(var item in catalogue.Items.Where(all.CanGrant))all.Grant(item);
         byte[] bytes=all.Export(123456789);var after=new UnlockDocument(Campaign.Parse(bytes),catalogue);
-        foreach(var item in catalogue.Items)Check(after.Owned(item),"Bulk unlock failure: "+item.Key);
+        foreach(var item in catalogue.Items.Where(after.CanGrant))Check(after.Owned(item),"Bulk unlock failure: "+item.Key);
         Check(after.Field("UnlockedSkinIdList").Contains("4294967294"),"Unknown skin ID lost.");
         Check(Binary.Equal(after.Root("FutureProperty").Build(),opaque.Build()),"Opaque property changed.");
         Check(after.Root("TotalMRP").Data.SequenceEqual(before.Root("TotalMRP").Data),"Lifetime MRP changed.");
         var changed=new HashSet<string>(new[]{"CurrentMRP","UnlockData","AircraftTypeRecords","OwnedAircrafts","NewlyOwnedAircrafts","UnlockedAircraftTreeNodeIDs","NewlyUnlockedAircraftTreeNodeIDs","FeatureFlagMask","MusicPlayer"});
         foreach(var i in catalogue.Items) {if(!string.IsNullOrEmpty(i.Field))changed.Add(i.Field);if(!string.IsNullOrEmpty(i.Mirror))changed.Add(i.Mirror);}
         foreach(var section in before.Sections)foreach(var tag in section.Tags)if(!changed.Contains(tag.Name))Check(Binary.Equal(tag.Build(),after.Root(tag.Name).Build()),"Unrelated property changed: "+tag.Name);
-        foreach(var item in catalogue.Items.Where(x=>!string.IsNullOrEmpty(x.Field) && x.Category!="feature")) {
-            foreach(var old in before.Field(item.Field).Values())Check(after.Field(item.Field).Contains(old.Key),"Existing ID removed: "+item.Field);
-            if(!string.IsNullOrEmpty(item.Mirror))Check(after.Field(item.Mirror).Contains(item.Id),"Companion list missing ID: "+item.Key);
+        foreach(var group in catalogue.Items.Where(x=>after.CanGrant(x) && !string.IsNullOrEmpty(x.Field) && x.Category!="feature").GroupBy(x=>x.Field)) {
+            var existing=new HashSet<string>(after.Field(group.Key).Values().Select(x=>x.Key));
+            foreach(var old in before.Field(group.Key).Values())Check(existing.Contains(old.Key),"Existing ID removed: "+group.Key);
+            foreach(var mirrors in group.Where(x=>!string.IsNullOrEmpty(x.Mirror)).GroupBy(x=>x.Mirror)) {
+                var mirrored=new HashSet<string>(after.Field(mirrors.Key).Values().Select(x=>x.Key));
+                foreach(var item in mirrors)Check(mirrored.Contains(item.Id),"Companion list missing ID: "+item.Key);
+            }
         }
         foreach(var pair in before.Aircraft())Check(after.Aircraft().Any(x=>x.Key==pair.Key && x.Value==pair.Value),"Aircraft copy count changed.");
         foreach(var record in before.AircraftRecords) {
@@ -60,8 +68,14 @@ public static class EditorTests
             foreach(var tag in record.Tags)if(tag.Name!="bIsActivated" || !requestedRules.Contains(id))Check(Binary.Equal(tag.Build(),copy.Get(tag.Name).Build()),"Unrelated unlock tracking changed.");
             if(requestedRules.Contains(id))Check((copy.Get("bIsActivated").Suffix[0]&16)!=0,"Rule was not activated.");
         }
-        foreach(var item in catalogue.Items)after.Grant(item);
+        foreach(var item in catalogue.Items.Where(after.CanGrant))after.Grant(item);
         Check(Binary.Equal(after.Export(123456789),bytes),"Bulk grant is not idempotent.");
+        var seasonalPlane=catalogue.Items.Single(x=>x.Category=="aircraft" && x.PlaneId==37010);
+        var seasonDoc=new UnlockDocument(source,catalogue);seasonDoc.ApplyChanges(new[]{seasonalPlane},new UnlockItem[0]);
+        var seasonalCheck=new UnlockDocument(Campaign.Parse(seasonDoc.Export(source.Money)),catalogue);
+        Check(seasonalCheck.Owned(seasonalPlane) && seasonalCheck.Root("UnlockedSkinIdList").Contains("137301001"),"Season 2 aircraft/default skin grant failed.");
+        Check(seasonalCheck.AircraftRecords.Single(x=>x.Get("PlaneID").Number()==37010).Get("OwnedWeapons").Contains("ELiveWeaponID::WID_8aam"),"Season 2 default weapon failed.");
+        foreach(var weapon in catalogue.Items.Where(x=>x.Category=="weapons" && x.PlaneId==37010)) {seasonDoc.ApplyChanges(new[]{weapon},new UnlockItem[0]);Check(new UnlockDocument(Campaign.Parse(seasonDoc.Export(source.Money)),catalogue).Owned(weapon),"Season 2 special weapon failed.");}
         TestRelocks(Campaign.Parse(bytes),catalogue);
         var bad=(byte[])original.Clone();bad[source.MoneyOffset]^=1;bool rejected=false;try {Campaign.Parse(bad);}catch(InvalidDataException) {rejected=true;}Check(rejected,"Bad checksum accepted.");
         string dir=Path.GetFullPath(Path.Combine(Path.GetTempPath(),"Ac8UnlockTest-"+Guid.NewGuid().ToString("N")));Directory.CreateDirectory(dir);
@@ -75,7 +89,8 @@ public static class EditorTests
         Check(Binary.Equal(File.ReadAllBytes(file),original),"Original save changed.");
     }
     static void TestRelocks(Campaign source,Catalogue catalogue) {
-        foreach(var group in catalogue.Items.GroupBy(x=>x.Category)) {
+        var availability=new UnlockDocument(source,catalogue);var supported=catalogue.Items.Where(availability.CanGrant).ToList();
+        foreach(var group in supported.GroupBy(x=>x.Category)) {
             var item=group.First();var doc=new UnlockDocument(source,catalogue);doc.ApplyChanges(new UnlockItem[0],new[]{item});
             byte[] edited=doc.Export(source.Money);var check=new UnlockDocument(Campaign.Parse(edited),catalogue);
             Check(!check.Owned(item),"Relock failed: "+item.Key);
@@ -123,7 +138,7 @@ public static class EditorTests
         foreach(string name in new[]{"LastSortiedPlaneIDs","LastSortiedPlaneIDsByCampaignMission"}) {var r=new SaveReader(removedCheck.Root(name).Data);r.Int();int n=r.Int();for(int i=0;i<n;i++) {r.String();Check(unchecked((uint)r.Int())==fallback,"Sortie map did not use fallback.");}}
         foreach(var stat in record.Tags.Where(x=>new[]{"FlightDistance","FlightTimeMilli","SortieCount","AerialEnemyDestroyedCount"}.Contains(x.Name)))Check(Binary.Equal(stat.Build(),removedCheck.AircraftRecords.Single(x=>x.Get("PlaneID").Number()==target.PlaneId).Get(stat.Name).Build()),"Relock changed aircraft statistics.");
 
-        var bulk=new UnlockDocument(source,catalogue);var keepPlane=allPlanes.First();var keepHangar=allHangars.First();var relocks=catalogue.Items.Where(x=>x.Key!=keepPlane.Key && x.Key!=keepHangar.Key).ToList();bulk.ApplyChanges(new UnlockItem[0],relocks);var bulkCheck=new UnlockDocument(Campaign.Parse(bulk.Export(source.Money)),catalogue);
+        var bulk=new UnlockDocument(source,catalogue);var keepPlane=allPlanes.First();var keepHangar=allHangars.First(x=>x.Id=="ELiveHangarID::Hangar_01");var relocks=supported.Where(x=>x.Key!=keepPlane.Key && x.Key!=keepHangar.Key).ToList();bulk.ApplyChanges(new UnlockItem[0],relocks);var bulkCheck=new UnlockDocument(Campaign.Parse(bulk.Export(source.Money)),catalogue);
         foreach(var item in relocks)Check(!bulkCheck.Owned(item),"Bulk relock failed: "+item.Key);Check(bulkCheck.Owned(keepPlane) && bulkCheck.Owned(keepHangar),"Bulk relock removed retained ownership.");Check(bulkCheck.Root("UnlockedSkinIdList").Contains("4294967294"),"Bulk relock removed unknown ID.");
     }
 }

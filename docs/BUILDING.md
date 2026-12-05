@@ -16,7 +16,7 @@ Set-Location AC8SaveEditor
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-The script runs `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` against the four C# source files, references framework libraries, and embeds the catalogue. It produces:
+The script runs `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` against the C# source files (including AssemblyInfo.cs), references framework libraries, and embeds the catalogue. It produces:
 
 - `AC8SaveEditor.exe`: standalone Windows application.
 - `AC8MoneyEditor.exe`: identical compatibility copy for older shortcuts.
@@ -65,8 +65,9 @@ The UI test checks filtering and pending unlock/relock state and renders PNG pre
 | Unlocks.cs | Lossless tagged-property parser and unlock/relock operations |
 | Editor.cs | Windows Forms interface and staged edits |
 | EditorTests.cs | File-integrity and regression checks |
+| AssemblyInfo.cs | Executable product/version metadata |
 | editor-catalogue.json | Embedded item catalogue and weapon ordering |
 | build.ps1 | Compile standalone executables |
 | package.ps1 | Compile, package and calculate the ZIP checksum |
 
-The embedded catalogue is sufficient for builds. Historical archive-extraction tools and their game-data inputs are deliberately not part of this source package. See THIRD-PARTY-NOTICES.md for metadata provenance.
+The embedded catalogue is sufficient for builds. To reapply the checked-in verified update data, optionally run `py -3 scripts/update_catalogue.py` (Python 3 is needed only for this regeneration step). It reads catalogue-updates/season2.json and is idempotent. Historical archive-extraction tools and their game-data inputs are deliberately not part of this source package. See THIRD-PARTY-NOTICES.md for metadata provenance.

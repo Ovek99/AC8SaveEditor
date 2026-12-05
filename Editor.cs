@@ -14,18 +14,18 @@ public sealed class Editor : Form
     readonly DataGridView grid=new DataGridView();
     readonly Label status=new Label();
     readonly Button save=new Button(),saveAs=new Button(),unlockShown=new Button(),relockShown=new Button(),clear=new Button();
-    readonly HashSet<string> owned=new HashSet<string>(),pending=new HashSet<string>(),pendingRelocks=new HashSet<string>();
+    readonly HashSet<string> owned=new HashSet<string>(),available=new HashSet<string>(),pending=new HashSet<string>(),pendingRelocks=new HashSet<string>();
     Campaign campaign;bool updating;
     static readonly Dictionary<string,string> Categories=new Dictionary<string,string> {
         {"All categories",""},{"Skins","skin"},{"Emblems","emblem"},{"Aircraft","aircraft"},{"Special weapons","weapons"},{"Parts","parts"},{"Medals","medal"},{"Assault records","assault"},{"Music","music"},{"Free missions","missions"},{"Training","training"},{"Menu features / Ace difficulty","feature"},{"Hangars","hangars"},{"Hangar situations","situations"}
     };
     public Editor(string initial) {
-        Text="AC8 Save Editor";ClientSize=new Size(1180,800);MinimumSize=new Size(960,650);Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(245,247,250);StartPosition=FormStartPosition.CenterScreen;
+        Text="AC8 Save Editor v"+catalogue.Version;ClientSize=new Size(1180,800);MinimumSize=new Size(960,650);Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(245,247,250);StartPosition=FormStartPosition.CenterScreen;
         var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=8,Padding=new Padding(18)};
         foreach(int h in new[]{96,44,42,42})layout.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,42));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,42));Controls.Add(layout);
         var heading=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2};heading.RowStyles.Add(new RowStyle(SizeType.Absolute,42));heading.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        heading.Controls.Add(new Label {Text="AC8 Save Editor  •  Money & unlocks",UseMnemonic=false,Font=new Font("Segoe UI",19,FontStyle.Bold),AutoSize=true});
+        heading.Controls.Add(new Label {Text="AC8 Save Editor v"+catalogue.Version+"  •  Game "+catalogue.GameVersion+" / Season 2",UseMnemonic=false,Font=new Font("Segoe UI",19,FontStyle.Bold),AutoSize=true});
         heading.Controls.Add(new Label {Text="WARNING: DLC unlocks do not work. Loading an edited save may wipe your save data.\nMake a separate manual backup before editing. Do not rely solely on automatic backups.",Dock=DockStyle.Fill,ForeColor=Color.DarkRed,Font=new Font("Segoe UI",10,FontStyle.Bold)});layout.Controls.Add(heading,0,0);
         var filebar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1};filebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));for(int i=0;i<3;i++)filebar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));
         path.ReadOnly=true;path.Dock=DockStyle.Fill;filebar.Controls.Add(path);
@@ -38,7 +38,7 @@ public sealed class Editor : Form
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,70));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,74));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,235));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,48));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,170));
         filters.Controls.Add(new Label {Text="Search",AutoSize=true,Margin=new Padding(3,6,3,3)});search.Dock=DockStyle.Fill;filters.Controls.Add(search);
         filters.Controls.Add(new Label {Text="Category",AutoSize=true,Margin=new Padding(3,6,3,3)});category.DropDownStyle=ComboBoxStyle.DropDownList;category.Dock=DockStyle.Fill;category.Items.AddRange(Categories.Keys.Cast<object>().ToArray());category.SelectedIndex=0;filters.Controls.Add(category);
-        filters.Controls.Add(new Label {Text="Tags",AutoSize=true,Margin=new Padding(3,6,3,3)});tagFilter.DropDownStyle=ComboBoxStyle.DropDownList;tagFilter.Dock=DockStyle.Fill;tagFilter.Items.AddRange(new object[]{"All tags","DLC","Online","Shared","Unclassified","Mission-only","Experimental","Untagged"});tagFilter.SelectedIndex=0;filters.Controls.Add(tagFilter);layout.Controls.Add(filters,0,3);
+        filters.Controls.Add(new Label {Text="Tags",AutoSize=true,Margin=new Padding(3,6,3,3)});tagFilter.DropDownStyle=ComboBoxStyle.DropDownList;tagFilter.Dock=DockStyle.Fill;tagFilter.Items.AddRange(new object[]{"All tags","Season 2","New in 1.02","DLC","Online","Shared","Unclassified","Untranslated","Mission-only","Experimental","Untagged"});tagFilter.SelectedIndex=0;filters.Controls.Add(tagFilter);layout.Controls.Add(filters,0,3);
         grid.Dock=DockStyle.Fill;grid.AllowUserToAddRows=grid.AllowUserToDeleteRows=false;grid.AllowUserToResizeRows=false;grid.RowHeadersVisible=false;grid.MultiSelect=false;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;grid.BackgroundColor=Color.White;grid.AutoGenerateColumns=false;grid.BorderStyle=BorderStyle.FixedSingle;grid.RowTemplate.Height=27;
         grid.Columns.Add(new DataGridViewCheckBoxColumn {Name="Unlock",HeaderText="Unlock",Width=65});
         grid.Columns.Add(new DataGridViewTextBoxColumn {Name="State",HeaderText="State",Width=115,ReadOnly=true});
@@ -69,11 +69,12 @@ public sealed class Editor : Form
     static Button Button(string name,Action action) { var button=new Button();Configure(button,name,action);return button; }
     static void Configure(Button button,string name,Action action) { button.Text=name;button.Dock=DockStyle.Fill;button.Height=32;button.Click+=(s,e)=>action(); }
     void Stage(UnlockItem item,bool unlocked) {
+        if(unlocked && !owned.Contains(item.Key) && !available.Contains(item.Key))return;
         pending.Remove(item.Key);pendingRelocks.Remove(item.Key);
         if(unlocked && !owned.Contains(item.Key))pending.Add(item.Key);
         if(!unlocked && owned.Contains(item.Key))pendingRelocks.Add(item.Key);
     }
-    string State(UnlockItem item) { return pendingRelocks.Contains(item.Key)?"Relock pending":pending.Contains(item.Key)?"Unlock pending":owned.Contains(item.Key)?"Unlocked":"Locked"; }
+    string State(UnlockItem item) { return pendingRelocks.Contains(item.Key)?"Relock pending":pending.Contains(item.Key)?"Unlock pending":owned.Contains(item.Key)?"Unlocked":campaign!=null && !available.Contains(item.Key)?"Update save":"Locked"; }
     void StageShown(bool unlocked) { if(campaign==null)return;grid.EndEdit();foreach(DataGridViewRow row in grid.Rows)Stage((UnlockItem)row.Tag,unlocked);RefreshGrid(); }
     bool Dirty { get { return campaign!=null && (pending.Count>0 || pendingRelocks.Count>0 || (ulong)money.Value!=campaign.Money); } }
     bool ConfirmDirty() {
@@ -88,7 +89,7 @@ public sealed class Editor : Form
     void ShowDetails() {
         if(grid.CurrentRow==null) { details.Text="";return; }
         var item=grid.CurrentRow.Tag as UnlockItem;
-        if(item!=null)details.Text=item.Name+"  |  "+item.Category+"  |  ID: "+item.Id+"  "+item.Tags+Environment.NewLine+item.Description.Trim();
+        if(item!=null)details.Text=item.Name+"  |  "+item.Category+"  |  ID: "+item.Id+"  "+item.Tags+Environment.NewLine+item.Description.Trim().Replace("\r\n","\n").Replace("\n",Environment.NewLine)+(campaign!=null && !available.Contains(item.Key)?Environment.NewLine+"Tracking records are missing. Load and save a backed-up copy in the updated game before unlocking this item.":"");
     }
     void RefreshGrid() {
         if(grid.Columns.Count==0)return;updating=true;grid.SuspendLayout();
@@ -101,7 +102,7 @@ public sealed class Editor : Form
                 if(q!="" && (item.Name+" "+item.Aircraft+" "+item.Tags+" "+item.Id+" "+item.Description).IndexOf(q,StringComparison.OrdinalIgnoreCase)<0)continue;
                 bool has=owned.Contains(item.Key),staged=pending.Contains(item.Key);
                 int index=grid.Rows.Add((has || staged) && !pendingRelocks.Contains(item.Key),State(item),item.Name,item.Aircraft,item.Tags,item.Id);
-                var row=grid.Rows[index];row.Tag=item;row.Cells[0].ReadOnly=campaign==null;
+                var row=grid.Rows[index];row.Tag=item;row.Cells[0].ReadOnly=campaign==null || (!has && !available.Contains(item.Key));row.Cells[4].ToolTipText=item.Tags;
                 if(has)row.DefaultCellStyle.ForeColor=Color.FromArgb(90,105,95);
             }
         } finally { grid.ResumeLayout();updating=false;ShowDetails();Status(); }
@@ -110,8 +111,9 @@ public sealed class Editor : Form
         try {
             var c=Campaign.Parse(File.ReadAllBytes(file));var doc=new UnlockDocument(c,catalogue);
             var values=new HashSet<string>(catalogue.Items.Where(x=>doc.Owned(x)).Select(x=>x.Key));
+            var supported=new HashSet<string>(catalogue.Items.Where(x=>doc.CanGrant(x)).Select(x=>x.Key));
             Binary.Require(Binary.Equal(doc.BuildPacked(),c.Bytes.Skip(c.PackedOffset).Take(c.PackedLength).ToArray()),"Ownership read changed save data.");
-            campaign=c;owned.Clear();owned.UnionWith(values);pending.Clear();pendingRelocks.Clear();path.Text=Path.GetFullPath(file);money.Value=c.Money;
+            campaign=c;owned.Clear();owned.UnionWith(values);available.Clear();available.UnionWith(supported);pending.Clear();pendingRelocks.Clear();path.Text=Path.GetFullPath(file);money.Value=c.Money;
             money.Enabled=save.Enabled=saveAs.Enabled=unlockShown.Enabled=relockShown.Enabled=clear.Enabled=true;RefreshGrid();
         } catch(Exception e) { MessageBox.Show(this,e.Message,"Cannot open save",MessageBoxButtons.OK,MessageBoxIcon.Error); }
     }
@@ -143,7 +145,7 @@ public sealed class Editor : Form
     void Preview() {
         Binary.Require(campaign!=null,"UI could not load save.");
         category.SelectedItem="Emblems";tagFilter.SelectedItem="Online";Application.DoEvents();
-        Binary.Require(grid.Rows.Count==173,"Online tag filter returned incorrect count.");
+        Binary.Require(grid.Rows.Count==catalogue.Items.Count(x=>x.Category=="emblem" && x.Tags.Contains("[Online]")),"Online tag filter returned incorrect count.");
         var row=grid.Rows.Cast<DataGridViewRow>().First(x=>!owned.Contains(((UnlockItem)x.Tag).Key));row.Cells[0].Value=true;Application.DoEvents();
         Binary.Require(pending.Count==1,"Checkbox did not stage unlock.");
         var existing=grid.Rows.Cast<DataGridViewRow>().First(x=>owned.Contains(((UnlockItem)x.Tag).Key));var existingItem=(UnlockItem)existing.Tag;
@@ -156,6 +158,12 @@ public sealed class Editor : Form
         using(var bitmap=new Bitmap(Width,Height)) { DrawToBitmap(bitmap,new Rectangle(Point.Empty,Size));bitmap.Save("editor-dlc-preview.png"); }
         StageShown(false);Binary.Require(pending.Count==1,"Bulk relock affected a hidden pending unlock.");StageShown(true);
         clear.PerformClick();Binary.Require(pending.Count==0 && pendingRelocks.Count==0,"Clear pending did not restore original state.");money.Value=campaign.Money;
+        category.SelectedItem="All categories";tagFilter.SelectedItem="Season 2";Application.DoEvents();
+        Binary.Require(grid.Rows.Count==73,"Season 2 filter returned incorrect count.");
+        search.Text="37010";Application.DoEvents();
+        Binary.Require(grid.Rows.Cast<DataGridViewRow>().Count(x=>((UnlockItem)x.Tag).Category=="aircraft" && ((UnlockItem)x.Tag).PlaneId==37010)==1 && grid.Rows.Cast<DataGridViewRow>().Count(x=>((UnlockItem)x.Tag).Category=="weapons" && ((UnlockItem)x.Tag).PlaneId==37010)==3,"Season 2 aircraft/weapon search failed.");search.Clear();
+        foreach(DataGridViewRow seasonalRow in grid.Rows) {var item=(UnlockItem)seasonalRow.Tag;if(!owned.Contains(item.Key) && !available.Contains(item.Key))Binary.Require(seasonalRow.Cells[0].ReadOnly,"Missing update tracking was not disabled in the UI.");}
+        using(var bitmap=new Bitmap(Width,Height)) { DrawToBitmap(bitmap,new Rectangle(Point.Empty,Size));bitmap.Save("editor-season2-preview.png"); }
         File.WriteAllText("ui-test-results.txt","PASS: file load, filters, unlock/relock checkbox staging and cancellation, pending selections across filters, bulk staging, clear pending, warning and window rendering; no save written.");
     }
 }
